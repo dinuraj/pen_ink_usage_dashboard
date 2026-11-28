@@ -13,12 +13,14 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 
+from ..auth import is_authenticated_admin
 from ..database import get_db
 from ..models import Ink, Pen, UsageSession, WritingSample
+from ..security import SlidingWindowRateLimiter, TTLCache, get_client_ip
 from ..serializers import (
     serialize_ink_brief,
     serialize_pen_brief,
@@ -335,12 +337,17 @@ def compare_pairing(
     }
 
 
+_sommelier_cache = TTLCache(max_entries=256)
+_sommelier_limiter = SlidingWindowRateLimiter()
+
+
 @router.post("/sommelier")
 def consult_sommelier(
     payload: SommelierRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Generate connoisseur AI sommelier commentary for a selected pen & ink pairing."""
+    """Generate connoisseur AI sommelier commentary for a selected pen & ink pairing (cached & rate-limited)."""
     pen = db.query(Pen).filter(Pen.id == payload.pen_id).first()
     if not pen:
         raise HTTPException(status_code=404, detail="Pen not found")
@@ -348,6 +355,24 @@ def consult_sommelier(
     ink = db.query(Ink).filter(Ink.id == payload.ink_id).first()
     if not ink:
         raise HTTPException(status_code=404, detail="Ink not found")
+
+    cache_key = (
+        payload.pen_id,
+        payload.ink_id,
+        str(pen.updated_at or ""),
+        str(ink.updated_at or ""),
+    )
+    cached = _sommelier_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    if not is_authenticated_admin(request):
+        _sommelier_limiter.check_and_record(
+            get_client_ip(request),
+            max_events=12,
+            window_seconds=3600,
+            detail="Hourly public AI Sommelier quota reached. Please try again later.",
+        )
 
     palette = get_active_palette(db)
 
@@ -365,10 +390,12 @@ def consult_sommelier(
         UsageSession.ink_id == payload.ink_id,
     ).count()
 
-    return generate_sommelier_critique(
+    result = generate_sommelier_critique(
         pen=pen,
         ink=ink,
         active_palette=palette,
         pairing_stats={"times_paired": pairing_count},
         sample_transcriptions=transcriptions,
     )
+    _sommelier_cache.set(cache_key, result, ttl_seconds=86400)
+    return result

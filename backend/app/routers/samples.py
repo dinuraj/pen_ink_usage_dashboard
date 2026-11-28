@@ -11,9 +11,11 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 
+from ..config import MAX_IMAGE_UPLOAD_BYTES
 from ..database import get_db
 from ..models import Ink, LifecycleEvent, Pen, WritingSample
 from ..schemas import SampleCorrectionUpdate, WritingSampleOut
+from ..security import read_bounded_upload
 from ..serializers import serialize_writing_sample
 from ..services.pdf_vision import crop_sample_bytes
 from ..storage import storage
@@ -80,8 +82,11 @@ async def upload_standalone_sample(
     if not pen or not ink:
         raise HTTPException(status_code=404, detail="Pen or Ink not found")
 
-    raw = await file.read()
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
+    raw = await read_bounded_upload(file, MAX_IMAGE_UPLOAD_BYTES, ("image",))
+    try:
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+    except (Image.DecompressionBombError, OSError) as exc:
+        raise HTTPException(status_code=400, detail="Uploaded image is invalid or exceeds safe dimensions.") from exc
     img.thumbnail((2200, 2200))
     buf = io.BytesIO()
     img.save(buf, format="WEBP", quality=92)
@@ -220,9 +225,14 @@ def delete_sample(
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     ws = _load_sample(db, sample_id)
+    img_key = ws.image_storage_key
     linked_sess = ws.session if delete_session else None
     db.delete(ws)
     if linked_sess is not None:
         db.delete(linked_sess)
     db.commit()
+    if img_key and not img_key.startswith("demo/"):
+        still_used = db.query(WritingSample).filter(WritingSample.image_storage_key == img_key).first()
+        if not still_used:
+            storage.delete(img_key)
     return {"status": "deleted"}

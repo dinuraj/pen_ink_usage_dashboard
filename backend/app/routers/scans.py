@@ -9,8 +9,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session, joinedload
 
+from ..config import MAX_PDF_UPLOAD_BYTES
 from ..database import get_db
 from ..models import Ink, Pen, ScanBatch, ScanPage, WritingSample
+from ..security import read_bounded_upload
 from ..schemas import (
     AddEntryOnPageRequest,
     AnalyzeScanRequest,
@@ -59,10 +61,8 @@ def get_scan_batch(batch_id: int, db: Session = Depends(get_db)) -> ScanBatchOut
 
 @router.post("/upload", response_model=ScanBatchOut)
 async def upload_scan_pdf(file: UploadFile = File(...), db: Session = Depends(get_db)) -> ScanBatchOut:
-    raw_bytes = await file.read()
+    raw_bytes = await read_bounded_upload(file, MAX_PDF_UPLOAD_BYTES, ("pdf", "image"))
     filename = file.filename or "notebook_scan.pdf"
-    if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
     pdf_key = storage.save_bytes("pdfs", filename, raw_bytes)
     rendered_pages = render_document_pages(raw_bytes, filename)
@@ -296,9 +296,20 @@ def commit_scan_entries(
 
 @router.delete("/{batch_id}")
 def delete_scan_batch(batch_id: int, db: Session = Depends(get_db)) -> dict[str, str]:
-    batch = db.query(ScanBatch).filter(ScanBatch.id == batch_id).first()
+    batch = (
+        db.query(ScanBatch)
+        .options(joinedload(ScanBatch.pages))
+        .filter(ScanBatch.id == batch_id)
+        .first()
+    )
     if not batch:
         raise HTTPException(status_code=404, detail="Scan batch not found")
+    is_demo = batch.is_demo
+    keys_to_delete = [batch.pdf_storage_key] + [p.image_storage_key for p in batch.pages if p.image_storage_key]
     db.delete(batch)
     db.commit()
+    if not is_demo:
+        for key in set(keys_to_delete):
+            if key and not key.startswith("demo/"):
+                storage.delete(key)
     return {"status": "deleted"}

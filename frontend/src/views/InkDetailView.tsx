@@ -13,7 +13,7 @@ import {
   X,
   Sparkles,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, safeExternalHref } from '../api';
 import { useAuth } from '../AuthContext';
 import type { InkDetailResponse, InkOut, PenOut, SessionOut, WritingSampleOut } from '../types';
 import { StarRating } from '../components/FilterSortControls';
@@ -491,9 +491,9 @@ export const InkDetailView: React.FC<Props> = ({
 
               {/* Mountain of Ink Link + Quick Ink-Up */}
               <div className="flex flex-wrap items-center gap-2">
-                {ink.mountain_of_ink_url ? (
+                {safeExternalHref(ink.mountain_of_ink_url) ? (
                   <a
-                    href={ink.mountain_of_ink_url}
+                    href={safeExternalHref(ink.mountain_of_ink_url)!}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-800 dark:text-zinc-200"

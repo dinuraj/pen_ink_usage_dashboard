@@ -3,8 +3,31 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+import re
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+
+
+def _validate_safe_http_url(val: str | None) -> str | None:
+    if val is None:
+        return None
+    cleaned = val.strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > 500 or not cleaned.lower().startswith(("https://", "http://")):
+        raise ValueError("External URL must start with https:// or http://")
+    return cleaned
+
+
+def _validate_hex_color(val: str | None) -> str | None:
+    if val is None:
+        return None
+    cleaned = val.strip()
+    if not _HEX_COLOR_RE.match(cleaned):
+        raise ValueError("Color must be a valid hex value such as #1e40af")
+    return cleaned
 
 
 # ---------- Shared Summaries ----------
@@ -122,6 +145,16 @@ class InkCreate(BaseModel):
     properties_tags: str = ""
     custom_notes: str = ""
 
+    @field_validator("mountain_of_ink_url")
+    @classmethod
+    def _check_create_url(cls, v: str) -> str:
+        return _validate_safe_http_url(v) or ""
+
+    @field_validator("hex_color")
+    @classmethod
+    def _check_create_hex(cls, v: str) -> str:
+        return _validate_hex_color(v) or "#1e40af"
+
 
 class InkUpdate(BaseModel):
     brand: str | None = None
@@ -136,6 +169,16 @@ class InkUpdate(BaseModel):
     mountain_of_ink_url: str | None = None
     properties_tags: str | None = None
     custom_notes: str | None = None
+
+    @field_validator("mountain_of_ink_url")
+    @classmethod
+    def _check_update_url(cls, v: str | None) -> str | None:
+        return _validate_safe_http_url(v)
+
+    @field_validator("hex_color")
+    @classmethod
+    def _check_update_hex(cls, v: str | None) -> str | None:
+        return _validate_hex_color(v)
 
 
 class InkOut(BaseModel):

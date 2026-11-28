@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from .auth import is_authenticated_admin, router as auth_router
-from .config import APP_ACCESS_TOKEN, FRONTEND_DIST_DIR, STORAGE_BACKEND, UPLOADS_DIR
+from .config import APP_ACCESS_TOKEN, CORS_ORIGINS, FRONTEND_DIST_DIR, STORAGE_BACKEND, UPLOADS_DIR
 from .database import Base, SessionLocal, engine, is_sqlite
 from .models import Pen
 from .routers import analytics, inks, notebooks, pairing, pens, samples, scans, sessions, settings, sync
@@ -86,23 +86,55 @@ app = FastAPI(
     title="Atelier Ink & Nib — Fountain Pen Usage Analytics",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url="/docs" if is_sqlite else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if is_sqlite else None,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Admin-Token", "X-App-Token"],
 )
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):  # noqa: ANN001
+    """Attach standard browser hardening headers to every HTTP response."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+    )
+    return response
+
+
+def _is_trusted_origin(request: Request) -> bool:
+    """Verify Origin header (when present on state-changing requests) matches self or CORS_ORIGINS."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    clean_origin = origin.strip().rstrip("/")
+    if clean_origin in CORS_ORIGINS:
+        return True
+    host = request.headers.get("host", "").strip()
+    if host and clean_origin in (f"https://{host}", f"http://{host}"):
+        return True
+    return False
 
 
 @app.middleware("http")
 async def access_token_middleware(request: Request, call_next):  # noqa: ANN001
     """Smart access middleware:
 
-    - Public Read-Only: All GET, HEAD, OPTIONS requests (browsing pens, inks, stats, samples) are public!
-    - Mutation Protection: POST, PUT, PATCH, DELETE require valid Admin session.
+    - Public Read-Only: Safe GET, HEAD, OPTIONS requests are public (sensitive exports enforce require_admin).
+    - Mutation Protection: POST, PUT, PATCH, DELETE require valid Admin session and trusted Origin.
     """
     if not APP_ACCESS_TOKEN:
         return await call_next(request)
@@ -113,11 +145,20 @@ async def access_token_middleware(request: Request, call_next):  # noqa: ANN001
     if path in ("/api/health", "/healthz") or path.startswith("/assets/"):
         return await call_next(request)
 
-    # Safe read-only HTTP methods are accessible to all visitors
+    # Safe read-only HTTP methods proceed to route handlers (admin-only GET routes check require_admin)
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return await call_next(request)
 
-    # Auth endpoints and sommelier consultation are publicly accessible
+    # Enforce CSRF Origin verification on state-changing HTTP requests
+    if not _is_trusted_origin(request):
+        import json
+        return Response(
+            status_code=403,
+            content=json.dumps({"detail": "Cross-origin state-changing request rejected."}),
+            media_type="application/json",
+        )
+
+    # Auth endpoints and rate-limited sommelier consultation handle their own security checks
     if path.startswith("/api/auth/") or path == "/api/pairing/sommelier":
         return await call_next(request)
 
@@ -154,7 +195,10 @@ if STORAGE_BACKEND == "s3":
         url = storage.get_public_url(file_path)
         if url and url.startswith("http"):
             return RedirectResponse(url=url, status_code=307)
-        path = storage.resolve_path(file_path)
+        try:
+            path = storage.resolve_path(file_path)
+        except ValueError:
+            return Response(status_code=400, content="Invalid media path")
         if path.exists() and path.is_file():
             return FileResponse(str(path))
         return Response(status_code=404, content="Media not found")
@@ -176,7 +220,12 @@ if FRONTEND_DIST_DIR.exists() and (FRONTEND_DIST_DIR / "index.html").exists():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def serve_spa(full_path: str):
-        candidate = FRONTEND_DIST_DIR / full_path
-        if full_path and candidate.exists() and candidate.is_file():
-            return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+        dist_root = FRONTEND_DIST_DIR.resolve()
+        if full_path and "\x00" not in full_path:
+            try:
+                candidate = (dist_root / full_path).resolve()
+                if candidate.is_relative_to(dist_root) and candidate.is_file():
+                    return FileResponse(str(candidate))
+            except (OSError, ValueError):
+                pass
+        return FileResponse(str(dist_root / "index.html"))

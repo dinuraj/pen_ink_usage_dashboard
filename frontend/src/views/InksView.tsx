@@ -10,7 +10,7 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, safeExternalHref } from '../api';
 import { useAuth } from '../AuthContext';
 import type { InkOut } from '../types';
 import {
@@ -732,9 +732,9 @@ export const InksView: React.FC<Props> = ({ inks, onRefresh, onSelectInk }) => {
                         className="py-2.5 pl-3 pr-4 text-right"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        {ink.mountain_of_ink_url ? (
+                        {safeExternalHref(ink.mountain_of_ink_url) ? (
                           <a
-                            href={ink.mountain_of_ink_url}
+                            href={safeExternalHref(ink.mountain_of_ink_url)!}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
@@ -775,7 +775,7 @@ export const InksView: React.FC<Props> = ({ inks, onRefresh, onSelectInk }) => {
                 <div onClick={(e) => e.stopPropagation()}>
                   <select
                     value={ink.format}
-                    disabled={updatingFormatId === ink.id}
+                    disabled={!isAdmin || updatingFormatId === ink.id}
                     onChange={(e) => void handleQuickFormatChange(ink, e.target.value)}
                     aria-label={`Container format for ${ink.brand} ${ink.name}`}
                     className="px-2 py-0.5 rounded text-[10px] font-mono-num bg-black/55 text-white backdrop-blur-xs border border-white/20 cursor-pointer"

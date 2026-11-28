@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 import pypdfium2 as pdfium
 from PIL import Image
 from pydantic import BaseModel, Field
@@ -20,7 +21,10 @@ from sqlalchemy.orm import Session
 
 from dotenv import dotenv_values
 
-from ..config import BASE_DIR, GEMINI_MODEL
+from ..config import BASE_DIR, GEMINI_MODEL, MAX_PDF_PAGES
+
+# Guard against decompression-bomb images exhausting container memory
+Image.MAX_IMAGE_PIXELS = 40_000_000
 from ..models import Ink, Pen, ScanPage
 from ..schemas import CropBox, ExtractedEntryCandidate
 from ..storage import storage
@@ -50,6 +54,11 @@ def render_document_pages(file_bytes: bytes, filename: str, scale: float = 2.2) 
         pdf = pdfium.PdfDocument(file_bytes)
         try:
             n_pages = len(pdf)
+            if n_pages > MAX_PDF_PAGES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"PDF contains {n_pages} pages; maximum supported per upload is {MAX_PDF_PAGES} pages.",
+                )
             for idx in range(n_pages):
                 page = pdf[idx]
                 bitmap = page.render(scale=scale)
@@ -67,7 +76,13 @@ def render_document_pages(file_bytes: bytes, filename: str, scale: float = 2.2) 
         finally:
             pdf.close()
     else:
-        pil_img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
+        try:
+            pil_img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
+        except (Image.DecompressionBombError, OSError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="Uploaded image is invalid or exceeds safe pixel dimensions.",
+            ) from exc
         buf = io.BytesIO()
         pil_img.save(buf, format="WEBP", quality=90)
         results.append((buf.getvalue(), pil_img.width, pil_img.height, ""))

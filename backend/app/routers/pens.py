@@ -12,8 +12,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from PIL import Image
 from sqlalchemy.orm import Session, joinedload
 
+from ..config import MAX_IMAGE_UPLOAD_BYTES
 from ..database import get_db
 from ..models import Pen, PenMergeRecord, PenPhoto, UsageSession, WritingSample
+from ..security import read_bounded_upload
 from ..schemas import (
     BulkPenMergeRequest,
     MergeTargetRequest,
@@ -445,11 +447,37 @@ def split_pen_sessions(
 
 @router.delete("/{pen_id}")
 def delete_pen(pen_id: int, db: Session = Depends(get_db)) -> dict[str, str]:
-    pen = db.query(Pen).filter(Pen.id == pen_id).first()
+    pen = (
+        db.query(Pen)
+        .options(joinedload(Pen.photos), joinedload(Pen.writing_samples))
+        .filter(Pen.id == pen_id)
+        .first()
+    )
     if not pen:
         raise HTTPException(status_code=404, detail="Pen not found")
+    candidate_keys = set()
+    if pen.primary_photo_key:
+        candidate_keys.add(pen.primary_photo_key)
+    for ph in pen.photos:
+        if ph.storage_key:
+            candidate_keys.add(ph.storage_key)
+    for ws in pen.writing_samples:
+        if ws.image_storage_key:
+            candidate_keys.add(ws.image_storage_key)
+
     db.delete(pen)
     db.commit()
+
+    for key in candidate_keys:
+        if not key or key.startswith("demo/"):
+            continue
+        still_used = (
+            db.query(Pen).filter(Pen.primary_photo_key == key).first()
+            or db.query(PenPhoto).filter(PenPhoto.storage_key == key).first()
+            or db.query(WritingSample).filter(WritingSample.image_storage_key == key).first()
+        )
+        if not still_used:
+            storage.delete(key)
     return {"status": "deleted"}
 
 
@@ -465,8 +493,11 @@ async def upload_pen_photo(
     if not pen:
         raise HTTPException(status_code=404, detail="Pen not found")
 
-    raw = await file.read()
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
+    raw = await read_bounded_upload(file, MAX_IMAGE_UPLOAD_BYTES, ("image",))
+    try:
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+    except (Image.DecompressionBombError, OSError) as exc:
+        raise HTTPException(status_code=400, detail="Uploaded image is invalid or exceeds safe dimensions.") from exc
     img.thumbnail((1600, 1600))
     buf = io.BytesIO()
     img.save(buf, format="WEBP", quality=90)

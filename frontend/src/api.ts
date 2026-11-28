@@ -40,6 +40,20 @@ export function setStoredAdminToken(token: string | null) {
   } catch {}
 }
 
+export function safeExternalHref(rawUrl?: string | null): string | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject non-http(s) or malformed URLs
+  }
+  return null;
+}
+
 async function downloadProtectedFile(url: string, fallbackFilename: string): Promise<void> {
   const token = getStoredAdminToken();
   const headers: Record<string, string> = {};
@@ -354,12 +368,12 @@ export const api = {
   auth: {
     getStatus: () => requestJson<AuthStatus>('/api/auth/status'),
     login: async (passcode: string) => {
-      const res = await requestJson<AuthStatus>('/api/auth/login', {
+      const res = await requestJson<AuthStatus & { session_token?: string | null }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ passcode }),
       });
       if (res.is_admin) {
-        setStoredAdminToken(passcode);
+        setStoredAdminToken(res.session_token ?? null);
       }
       return res;
     },

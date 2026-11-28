@@ -43,6 +43,29 @@ class StorageAdapter(ABC):
         """Delete stored object if present."""
 
 
+def _safe_subpath(root: Path, relative_key: str) -> Path:
+    """Resolve a storage key strictly within root, rejecting any traversal segments."""
+    base = root.resolve()
+    clean = relative_key.replace("\\", "/").lstrip("/")
+    if not clean or "\x00" in clean:
+        raise ValueError("Invalid storage key")
+    parts = [p for p in clean.split("/") if p]
+    if not parts or any(p.strip(".") == "" for p in parts):
+        raise ValueError("Storage key contains disallowed traversal segments")
+    resolved = (base / "/".join(parts)).resolve()
+    if not resolved.is_relative_to(base):
+        raise ValueError("Storage key escapes storage directory")
+    return resolved
+
+
+def _normalize_storage_key(relative_key: str) -> str:
+    clean = relative_key.replace("\\", "/").lstrip("/")
+    parts = [p for p in clean.split("/") if p]
+    if not parts or "\x00" in clean or any(p.strip(".") == "" for p in parts):
+        raise ValueError("Invalid storage key")
+    return "/".join(parts)
+
+
 class LocalStorageAdapter(StorageAdapter):
     """Stores files on local disk under data/uploads/<category>/."""
 
@@ -54,27 +77,33 @@ class LocalStorageAdapter(StorageAdapter):
         ext = Path(filename).suffix.lower() or ".bin"
         safe_stem = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in Path(filename).stem)[:40]
         unique_name = f"{safe_stem}_{uuid.uuid4().hex[:8]}{ext}"
-        folder = self.root_dir / category
+        folder = _safe_subpath(self.root_dir, category)
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / unique_name
         target.write_bytes(data)
         return f"{category}/{unique_name}"
 
     def resolve_path(self, relative_key: str) -> Path:
-        clean_key = relative_key.lstrip("/").replace("..", "")
-        return self.root_dir / clean_key
+        return _safe_subpath(self.root_dir, relative_key)
 
     def get_public_url(self, relative_key: str | None) -> str | None:
         if not relative_key:
             return None
         if relative_key.startswith(("http://", "https://", "/media/")):
             return relative_key
-        return f"/media/{relative_key.lstrip('/')}"
+        try:
+            clean_key = _normalize_storage_key(relative_key)
+        except ValueError:
+            return None
+        return f"/media/{clean_key}"
 
     def delete(self, relative_key: str | None) -> None:
         if not relative_key:
             return
-        path = self.resolve_path(relative_key)
+        try:
+            path = self.resolve_path(relative_key)
+        except ValueError:
+            return
         if path.exists() and path.is_file():
             path.unlink(missing_ok=True)
 
@@ -132,8 +161,8 @@ class S3StorageAdapter(StorageAdapter):
         return relative_key
 
     def resolve_path(self, relative_key: str) -> Path:
-        clean_key = relative_key.lstrip("/").replace("..", "")
-        cached_file = self.cache_dir / clean_key
+        clean_key = _normalize_storage_key(relative_key)
+        cached_file = _safe_subpath(self.cache_dir, clean_key)
         if cached_file.exists() and cached_file.is_file() and cached_file.stat().st_size > 0:
             return cached_file
 
@@ -142,7 +171,7 @@ class S3StorageAdapter(StorageAdapter):
             self.s3_client.download_file(self.bucket, clean_key, str(cached_file))
         except Exception as e:
             logger.warning("Could not download %s from S3: %s", clean_key, e)
-            local_fallback = UPLOADS_DIR / clean_key
+            local_fallback = _safe_subpath(UPLOADS_DIR, clean_key)
             if local_fallback.exists() and local_fallback.is_file():
                 return local_fallback
         return cached_file
@@ -153,7 +182,10 @@ class S3StorageAdapter(StorageAdapter):
         if relative_key.startswith(("http://", "https://")):
             return relative_key
 
-        clean_key = relative_key.lstrip("/")
+        try:
+            clean_key = _normalize_storage_key(relative_key)
+        except ValueError:
+            return None
 
         if S3_PUBLIC_URL_PREFIX:
             return f"{S3_PUBLIC_URL_PREFIX.rstrip('/')}/{clean_key}"
@@ -167,12 +199,15 @@ class S3StorageAdapter(StorageAdapter):
     def delete(self, relative_key: str | None) -> None:
         if not relative_key:
             return
-        clean_key = relative_key.lstrip("/").replace("..", "")
+        try:
+            clean_key = _normalize_storage_key(relative_key)
+            cached_file = _safe_subpath(self.cache_dir, clean_key)
+        except ValueError:
+            return
         try:
             self.s3_client.delete_object(Bucket=self.bucket, Key=clean_key)
         except Exception as e:
             logger.warning("Could not delete %s from S3: %s", clean_key, e)
-        cached_file = self.cache_dir / clean_key
         if cached_file.exists():
             cached_file.unlink(missing_ok=True)
 

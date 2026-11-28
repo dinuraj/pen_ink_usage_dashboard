@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 import boto3
 from botocore.config import Config
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import sqlalchemy
@@ -18,7 +18,7 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from ..auth import require_admin
+from ..auth import is_authenticated_admin, require_admin
 from ..config import (
     BASE_DIR,
     DATA_DIR,
@@ -141,32 +141,35 @@ def _save_sync_state(state: dict[str, Any]) -> None:
 
 
 @router.get("/status")
-def get_sync_status(db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Check cloud connection readiness, last sync times, and backup list."""
+def get_sync_status(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Check cloud connection readiness, last sync times, and backup list (redacted for public viewers)."""
+    admin_view = is_authenticated_admin(request)
     cloud_url = _get_cloud_db_url()
     cloud_configured = bool(cloud_url and not cloud_url.startswith("sqlite"))
     cloud_connected = False
     error_msg = None
 
-    if cloud_configured:
+    if cloud_configured and admin_view:
         try:
             eng = create_engine(cloud_url, connect_args={"timeout": 5})
             with eng.connect() as conn:
                 conn.execute(text("SELECT 1"))
                 cloud_connected = True
-        except Exception as e:
-            error_msg = str(e)
+        except Exception:
+            error_msg = "Could not reach cloud PostgreSQL endpoint. Check server logs or network."
+    elif cloud_configured:
+        cloud_connected = True
 
     state = _load_sync_state()
-    backups = list_backups()
+    backups = list_backups() if admin_view else []
 
     return {
         "is_cloud": not is_sqlite,
         "cloud_configured": cloud_configured,
         "cloud_connected": cloud_connected,
         "connection_error": error_msg,
-        "last_push": state.get("last_push"),
-        "last_pull": state.get("last_pull"),
+        "last_push": state.get("last_push") if admin_view else None,
+        "last_pull": state.get("last_pull") if admin_view else None,
         "backups_count": len(backups),
         "recent_backups": backups[:15],
     }
@@ -178,11 +181,11 @@ def trigger_backup(db: Session = Depends(get_db)) -> dict[str, Any]:
     try:
         backup_record = create_database_backup(trigger="manual_backup", db_session=db)
         return {"status": "ok", "backup": backup_record}
-    except Exception as err:
+    except Exception:
         logger.exception("Failed to create database backup")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create database backup: {err}",
+            detail="Failed to create database backup. Check server logs for details.",
         )
 
 
@@ -227,11 +230,11 @@ def export_sqlite(db: Session = Depends(get_db)) -> FileResponse:
             filename=download_name,
             media_type="application/x-sqlite3",
         )
-    except Exception as err:
+    except Exception:
         logger.exception("Failed to export database as SQLite")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to export SQLite database: {err}",
+            detail="Failed to export SQLite database. Check server logs for details.",
         )
 
 
@@ -297,9 +300,12 @@ def push_to_cloud(db: Session = Depends(get_db)) -> dict[str, Any]:
                     pass
         cloud_session.commit()
         cloud_session.close()
-    except Exception as e:
+    except Exception:
         logger.exception("Error pushing records to cloud")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Database push error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database push failed. Check server logs for details.",
+        )
 
     # 3. Push media files to S3 bucket (differential upload: skips existing files)
     s3_client, bucket = _get_cloud_s3_client()
@@ -402,9 +408,12 @@ def pull_from_cloud(db: Session = Depends(get_db)) -> dict[str, Any]:
 
         db.execute(text("PRAGMA foreign_keys = ON;"))
         cloud_session.close()
-    except Exception as e:
+    except Exception:
         logger.exception("Error pulling records from cloud")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Database pull error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database pull failed. Check server logs for details.",
+        )
 
     # 3. Pull media files from S3 bucket (differential download)
     s3_client, bucket = _get_cloud_s3_client()

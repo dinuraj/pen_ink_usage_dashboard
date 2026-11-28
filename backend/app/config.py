@@ -44,6 +44,7 @@ S3_ENDPOINT_URL = os.getenv("S3_ENDPOINT_URL", "").strip()
 S3_ACCESS_KEY_ID = os.getenv("S3_ACCESS_KEY_ID", "").strip()
 S3_SECRET_ACCESS_KEY = os.getenv("S3_SECRET_ACCESS_KEY", "").strip()
 S3_BUCKET = os.getenv("S3_BUCKET", "pen-ink-uploads").strip()
+S3_BACKUP_BUCKET = os.getenv("S3_BACKUP_BUCKET", "pen-ink-backups").strip()
 S3_REGION = os.getenv("S3_REGION", "us-east-1").strip()
 S3_PUBLIC_URL_PREFIX = os.getenv("S3_PUBLIC_URL_PREFIX", "").strip()
 

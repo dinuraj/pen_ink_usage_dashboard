@@ -40,6 +40,47 @@ export function setStoredAdminToken(token: string | null) {
   } catch {}
 }
 
+async function downloadProtectedFile(url: string, fallbackFilename: string): Promise<void> {
+  const token = getStoredAdminToken();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers['X-Admin-Token'] = token;
+  }
+  const res = await fetch(url, {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let detail = text || `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed.detail) detail = typeof parsed.detail === 'string' ? parsed.detail : JSON.stringify(parsed.detail);
+    } catch {
+      // ignore non-JSON
+    }
+    throw new Error(detail);
+  }
+  let filename = fallbackFilename;
+  const disposition = res.headers.get('Content-Disposition');
+  if (disposition) {
+    const match = /filename="?([^";]+)"?/i.exec(disposition);
+    if (match?.[1]) {
+      filename = match[1];
+    }
+  }
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(blobUrl);
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const token = getStoredAdminToken();
   const baseHeaders: Record<string, string> = {};
@@ -306,6 +347,8 @@ export const api = {
   }),
   reseedDemo: () =>
     requestJson<{ status: string }>('/api/settings/reseed-demo', { method: 'POST' }),
+  downloadBackupArchive: () =>
+    downloadProtectedFile('/api/settings/export-backup', 'pen_ink_backup.zip'),
 
   // Auth & Permissions
   auth: {
@@ -334,6 +377,10 @@ export const api = {
     pull: () => requestJson<SyncResult>('/api/sync/pull', { method: 'POST' }),
     getDownloadUrl: (filename: string) => `/api/sync/backups/${encodeURIComponent(filename)}/download`,
     exportSqliteUrl: '/api/sync/export/sqlite',
+    downloadBackup: (filename: string) =>
+      downloadProtectedFile(`/api/sync/backups/${encodeURIComponent(filename)}/download`, filename),
+    downloadCloudSqlite: () =>
+      downloadProtectedFile('/api/sync/export/sqlite', 'pen_ink_export.db'),
   },
 
   // Pairing Studio

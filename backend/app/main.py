@@ -54,6 +54,17 @@ def _ensure_schema_migrations() -> None:
             except Exception:
                 pass
 
+            # Ensure Row-Level Security is enabled on all PostgreSQL tables and PostgREST roles are revoked
+            for table_name in Base.metadata.tables:
+                try:
+                    conn.execute(text(f'ALTER TABLE "{table_name}" ENABLE ROW LEVEL SECURITY'))
+                except Exception:
+                    pass
+                try:
+                    conn.execute(text(f'REVOKE ALL ON TABLE "{table_name}" FROM anon, authenticated'))
+                except Exception:
+                    pass
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ANN001, ARG001

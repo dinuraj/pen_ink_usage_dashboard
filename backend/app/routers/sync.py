@@ -23,6 +23,7 @@ from ..config import (
     BASE_DIR,
     DATA_DIR,
     S3_ACCESS_KEY_ID,
+    S3_BACKUP_BUCKET,
     S3_BUCKET,
     S3_ENDPOINT_URL,
     S3_REGION,
@@ -43,7 +44,7 @@ from ..models import (
     UsageSession,
     WritingSample,
 )
-from ..services.backup import BACKUP_DIR, create_database_backup, list_backups
+from ..services.backup import BACKUP_DIR, create_database_backup, is_sensitive_setting_key, list_backups
 
 logger = logging.getLogger(__name__)
 
@@ -185,23 +186,24 @@ def trigger_backup(db: Session = Depends(get_db)) -> dict[str, Any]:
         )
 
 
-@router.get("/backups/{filename}/download")
+@router.get("/backups/{filename}/download", dependencies=[Depends(require_admin)])
 def download_backup(filename: str) -> FileResponse:
-    """Download a versioned database backup .db file."""
+    """Download a versioned database backup .db file (Admin only, stored in private backup bucket)."""
     safe_name = os.path.basename(filename)
     if not safe_name.endswith(".db"):
         raise HTTPException(status_code=400, detail="Invalid backup file name")
 
     file_path = BACKUP_DIR / safe_name
     if not file_path.exists():
-        # Check if stored in S3
-        s3_client, bucket = _get_cloud_s3_client()
+        # Check if stored in private S3 backup bucket
+        s3_client, _ = _get_cloud_s3_client()
+        backup_bucket = os.getenv("S3_BACKUP_BUCKET", S3_BACKUP_BUCKET).strip() or "pen-ink-backups"
         if s3_client:
             try:
                 BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-                s3_client.download_file(bucket, f"backups/db/{safe_name}", str(file_path))
+                s3_client.download_file(backup_bucket, f"backups/db/{safe_name}", str(file_path))
             except Exception as err:
-                logger.warning("Could not download %s from S3: %s", safe_name, err)
+                logger.warning("Could not download %s from S3 bucket %s: %s", safe_name, backup_bucket, err)
 
     if not file_path.exists():
         raise HTTPException(status_code=404, detail=f"Backup file {safe_name} not found")
@@ -213,7 +215,7 @@ def download_backup(filename: str) -> FileResponse:
     )
 
 
-@router.get("/export/sqlite")
+@router.get("/export/sqlite", dependencies=[Depends(require_admin)])
 def export_sqlite(db: Session = Depends(get_db)) -> FileResponse:
     """Export current active database as a fresh downloadable SQLite file."""
     try:
@@ -261,6 +263,8 @@ def push_to_cloud(db: Session = Depends(get_db)) -> dict[str, Any]:
 
         for table_name, model in MODEL_TABLES:
             records = db.execute(select(model)).scalars().all()
+            if table_name == "app_settings":
+                records = [r for r in records if not is_sensitive_setting_key(getattr(r, "key", ""))]
             if not records:
                 stats[table_name] = 0
                 continue
@@ -375,6 +379,8 @@ def pull_from_cloud(db: Session = Depends(get_db)) -> dict[str, Any]:
 
         for table_name, model in MODEL_TABLES:
             records = cloud_session.execute(select(model)).scalars().all()
+            if table_name == "app_settings":
+                records = [r for r in records if not is_sensitive_setting_key(getattr(r, "key", ""))]
             cloud_ids = set()
             count = 0
             for rec in records:

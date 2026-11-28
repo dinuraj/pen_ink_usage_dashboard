@@ -9,11 +9,12 @@ import zipfile
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..auth import is_authenticated_admin, require_admin
 from ..config import BASE_DIR, DATA_DIR, GEMINI_MODEL, STORAGE_BACKEND, UPLOADS_DIR
 from ..database import get_db
 from ..models import AppSetting, Ink, LifecycleEvent, Notebook, Pen, ScanBatch, UsageSession, WritingSample
@@ -27,16 +28,15 @@ class SettingsUpdate(BaseModel):
 
 
 @router.get("")
-def get_settings_status(db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_settings_status(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
     effective_key = get_gemini_api_key(db)
     env_key_present = bool(os.getenv("GEMINI_API_KEY", "").strip())
     masked = ""
     if effective_key:
-        masked = (
-            f"{effective_key[:4]}...{effective_key[-4:]}"
-            if len(effective_key) > 8
-            else "Configured"
-        )
+        if is_authenticated_admin(request) and len(effective_key) > 8:
+            masked = f"{effective_key[:4]}...{effective_key[-4:]}"
+        else:
+            masked = "Configured"
     return {
         "gemini_configured": bool(effective_key),
         "gemini_key_masked": masked,
@@ -71,8 +71,8 @@ def _write_key_to_dotenv(key_value: str) -> None:
         env_path.unlink()
 
 
-@router.put("")
-def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)) -> dict[str, Any]:
+@router.put("", dependencies=[Depends(require_admin)])
+def update_settings(request: Request, payload: SettingsUpdate, db: Session = Depends(get_db)) -> dict[str, Any]:
     if payload.gemini_api_key is not None:
         cleaned = payload.gemini_api_key.strip()
         _write_key_to_dotenv(cleaned)
@@ -83,10 +83,10 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)) -> d
         # Ensure no API key is ever stored inside pen_ink.db so the DB is safe to commit to Git
         db.query(AppSetting).filter(AppSetting.key == "gemini_api_key").delete()
         db.commit()
-    return get_settings_status(db)
+    return get_settings_status(request, db)
 
 
-@router.post("/reseed-demo")
+@router.post("/reseed-demo", dependencies=[Depends(require_admin)])
 def reseed_demo_endpoint(db: Session = Depends(get_db)) -> dict[str, Any]:
     from ..seed_demo import seed_demo_database
 
@@ -94,7 +94,7 @@ def reseed_demo_endpoint(db: Session = Depends(get_db)) -> dict[str, Any]:
     return {"status": "reseeded", "summary": summary}
 
 
-@router.get("/export-backup")
+@router.get("/export-backup", dependencies=[Depends(require_admin)])
 def export_backup_zip(db: Session = Depends(get_db)) -> StreamingResponse:
     """Create a portable ZIP containing JSON export, SQLite DB snapshot, and uploaded media."""
     export_payload = {

@@ -19,6 +19,7 @@ from ..config import (
     BASE_DIR,
     DATA_DIR,
     S3_ACCESS_KEY_ID,
+    S3_BACKUP_BUCKET,
     S3_BUCKET,
     S3_ENDPOINT_URL,
     S3_REGION,
@@ -59,6 +60,15 @@ MODEL_TABLES = [
 ]
 
 
+SENSITIVE_KEY_SUBSTRINGS = ("key", "token", "secret", "password", "passwd", "credential")
+
+
+def is_sensitive_setting_key(key: str) -> bool:
+    """Return True if an app_settings key name matches sensitive credential patterns."""
+    lowered = (key or "").strip().lower()
+    return any(sub in lowered for sub in SENSITIVE_KEY_SUBSTRINGS)
+
+
 def _ensure_backup_dir() -> Path:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     return BACKUP_DIR
@@ -68,7 +78,7 @@ def _get_cloud_s3_client():
     endpoint = os.getenv("S3_ENDPOINT_URL", S3_ENDPOINT_URL).strip()
     key_id = os.getenv("S3_ACCESS_KEY_ID", S3_ACCESS_KEY_ID).strip()
     secret = os.getenv("S3_SECRET_ACCESS_KEY", S3_SECRET_ACCESS_KEY).strip()
-    bucket = os.getenv("S3_BUCKET", S3_BUCKET).strip()
+    backup_bucket = os.getenv("S3_BACKUP_BUCKET", S3_BACKUP_BUCKET).strip() or "pen-ink-backups"
     region = os.getenv("S3_REGION", S3_REGION).strip()
 
     if not endpoint or not key_id or not secret:
@@ -81,13 +91,13 @@ def _get_cloud_s3_client():
                     key_id = line.split("=", 1)[1].strip()
                 elif line.startswith("S3_SECRET_ACCESS_KEY="):
                     secret = line.split("=", 1)[1].strip()
-                elif line.startswith("S3_BUCKET="):
-                    bucket = line.split("=", 1)[1].strip()
+                elif line.startswith("S3_BACKUP_BUCKET="):
+                    backup_bucket = line.split("=", 1)[1].strip() or backup_bucket
                 elif line.startswith("S3_REGION="):
                     region = line.split("=", 1)[1].strip()
 
     if not endpoint or not key_id or not secret:
-        return None, bucket
+        return None, backup_bucket
 
     try:
         client = boto3.client(
@@ -98,10 +108,10 @@ def _get_cloud_s3_client():
             region_name=region,
             config=Config(signature_version="s3v4"),
         )
-        return client, bucket
+        return client, backup_bucket
     except Exception as err:
         logger.warning("Could not initialize S3 client: %s", err)
-        return None, bucket
+        return None, backup_bucket
 
 
 def load_manifest() -> list[dict]:
@@ -190,6 +200,8 @@ def create_database_backup(trigger: str = "manual", db_session: Session | None =
                 for table_name, model in MODEL_TABLES:
                     records = session.execute(select(model)).scalars().all()
                     for rec in records:
+                        if table_name == "app_settings" and is_sensitive_setting_key(getattr(rec, "key", "")):
+                            continue
                         row_data = {c.name: getattr(rec, c.name) for c in rec.__table__.columns}
                         dst_session.merge(model(**row_data))
                 dst_session.commit()

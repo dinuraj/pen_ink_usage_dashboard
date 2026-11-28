@@ -173,6 +173,19 @@ export const SettingsView: React.FC<Props> = ({ settings, onRefreshAll, onOpenLo
     }
   };
 
+  const handleDownloadProtected = async (downloadFn: () => Promise<void>) => {
+    if (!isAdmin) {
+      if (onOpenLoginModal) onOpenLoginModal();
+      return;
+    }
+    setErrorMsg(null);
+    try {
+      await downloadFn();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to download backup file');
+    }
+  };
+
   const formatFileSize = (bytes: number) => {
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -257,14 +270,15 @@ export const SettingsView: React.FC<Props> = ({ settings, onRefreshAll, onOpenLo
         {/* Sync Controls */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           {syncStatus?.is_cloud ? (
-            <a
-              href={api.sync.exportSqliteUrl}
-              download
-              className="flex items-center justify-center gap-2 p-3 rounded-xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-xs font-medium transition text-center"
+            <button
+              type="button"
+              disabled={!isAdmin}
+              onClick={() => void handleDownloadProtected(() => api.sync.downloadCloudSqlite())}
+              className="flex items-center justify-center gap-2 p-3 rounded-xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 disabled:opacity-50 text-xs font-medium transition text-center"
             >
               <Download className="w-4 h-4 shrink-0" />
               <span>Download Cloud DB (.db)</span>
-            </a>
+            </button>
           ) : (
             <button
               type="button"
@@ -402,14 +416,15 @@ export const SettingsView: React.FC<Props> = ({ settings, onRefreshAll, onOpenLo
                             : 'N/A')}
                       </td>
                       <td className="py-2 px-3 text-right">
-                        <a
-                          href={b.download_url || api.sync.getDownloadUrl(b.filename)}
-                          download
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-sans font-medium border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition"
+                        <button
+                          type="button"
+                          disabled={!isAdmin}
+                          onClick={() => void handleDownloadProtected(() => api.sync.downloadBackup(b.filename))}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-sans font-medium border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50 text-zinc-700 dark:text-zinc-300 transition"
                         >
                           <Download className="w-3 h-3" />
                           <span>Download</span>
-                        </a>
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -495,13 +510,15 @@ export const SettingsView: React.FC<Props> = ({ settings, onRefreshAll, onOpenLo
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
-          <a
-            href="/api/settings/export-backup"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-medium hover:opacity-90"
+          <button
+            type="button"
+            disabled={!isAdmin}
+            onClick={() => void handleDownloadProtected(() => api.downloadBackupArchive())}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-medium hover:opacity-90 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
             Download Full Backup Archive (.zip)
-          </a>
+          </button>
 
           {isAdmin && (
             <button
